@@ -27,6 +27,7 @@ public class ExtractCommentsCommandHandlerTests
     private readonly IExtractCommentsRepository _repository;
     private readonly IWaybackMachineClient _waybackMachineClient;
     private readonly IAddAvatarService _addAvatarService;
+    private readonly PluginConfiguration _config;
     
     private readonly Fixture _fixture;
     private readonly Faker _faker;
@@ -38,12 +39,12 @@ public class ExtractCommentsCommandHandlerTests
         
         _htmlCommentsExtractor = Substitute.For<IHtmlCommentsExtractor>();
         _repository = Substitute.For<IExtractCommentsRepository>();
-        var config = new PluginConfiguration();
+        _config = new PluginConfiguration();
         _waybackMachineClient = Substitute.For<IWaybackMachineClient>();
         _addAvatarService = Substitute.For<IAddAvatarService>();
         var logger = Substitute.For<ILogger<ExtractCommentsCommandHandler>>();
 
-        _sut = new ExtractCommentsCommandHandler(_htmlCommentsExtractor, _repository, config, 
+        _sut = new ExtractCommentsCommandHandler(_htmlCommentsExtractor, _repository, _config, 
             _waybackMachineClient, _addAvatarService, logger);
     }
 
@@ -878,5 +879,329 @@ public class ExtractCommentsCommandHandlerTests
         await _repository
             .DidNotReceive()
             .AddCommentsAsync(Arg.Any<EpisodeComments>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FallsBackToEnglishPage_WhenLocalizedUrlHasNoSnapshot_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var episodeId = CrunchyrollIdFaker.Generate();
+        var episodeSlugTitle = CrunchyrollSlugFaker.Generate();
+        var localizedUrl = HttpUtility.UrlEncode($"crunchyroll.com/pt-br/watch/{episodeId}/{episodeSlugTitle}");
+        var englishUrl = HttpUtility.UrlEncode($"crunchyroll.com/watch/{episodeId}/{episodeSlugTitle}");
+        
+        _repository
+            .CommentsForEpisodeExistsAsync(episodeId, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(episodeSlugTitle);
+
+        _waybackMachineClient
+            .SearchAsync(localizedUrl, Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>([]));
+        
+        var searchResponse = _fixture.Create<SearchResponse>();
+        _waybackMachineClient
+            .SearchAsync(englishUrl, Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>([searchResponse]));
+
+        var comments = new List<CommentItem>
+        {
+            new() { Author = "Author", Message = "Message", AvatarIconUri = string.Empty }
+        };
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(comments);
+
+        EpisodeComments actualEpisodeComments = null!;
+        _repository
+            .AddCommentsAsync(Arg.Do<EpisodeComments>(x => actualEpisodeComments = x), 
+                Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractCommentsCommand(episodeId, new CultureInfo("pt-BR"));
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+
+        //the fallback page is english, so it has to be parsed as english
+        await _htmlCommentsExtractor
+            .Received(1)
+            .GetCommentsAsync(
+                Arg.Is<string>(x => x.EndsWith(
+                    $"/web/{searchResponse.Timestamp:yyyyMMddHHmmss}/crunchyroll.com/watch/{episodeId}/{episodeSlugTitle}")),
+                new CultureInfo("en-US"),
+                Arg.Any<CancellationToken>());
+
+        //stored with the requested language, otherwise the comments are not found for the item
+        actualEpisodeComments.Language.Should().Be("pt-BR");
+        JsonSerializer.Deserialize<CommentItem[]>(actualEpisodeComments.Comments)
+            .Should().BeEquivalentTo(comments);
+    }
+    
+    [Fact]
+    public async Task DoesNotFallBackToEnglishPage_WhenFallbackIsDisabled_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = false;
+        var episodeId = CrunchyrollIdFaker.Generate();
+        var episodeSlugTitle = CrunchyrollSlugFaker.Generate();
+        
+        _repository
+            .CommentsForEpisodeExistsAsync(episodeId, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(episodeSlugTitle);
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>([]));
+
+        _repository
+            .AddCommentsAsync(Arg.Any<EpisodeComments>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractCommentsCommand(episodeId, new CultureInfo("pt-BR"));
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+
+        await _waybackMachineClient
+            .Received(1)
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+
+        await _waybackMachineClient
+            .Received(1)
+            .SearchAsync(Arg.Is<string>(x => x.Contains(HttpUtility.UrlEncode($"/pt-br/watch/{episodeId}/{episodeSlugTitle}"))), 
+                Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+    }
+    
+    [Fact]
+    public async Task DoesNotFallBackToEnglishPage_WhenLocalizedUrlHasSnapshot_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var episodeId = CrunchyrollIdFaker.Generate();
+        var episodeSlugTitle = CrunchyrollSlugFaker.Generate();
+        
+        _repository
+            .CommentsForEpisodeExistsAsync(episodeId, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(episodeSlugTitle);
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>([_fixture.Create<SearchResponse>()]));
+
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<CommentItem>>([]));
+
+        _repository
+            .AddCommentsAsync(Arg.Any<EpisodeComments>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractCommentsCommand(episodeId, new CultureInfo("pt-BR"));
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+
+        await _waybackMachineClient
+            .Received(1)
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+        
+        await _htmlCommentsExtractor
+            .Received(1)
+            .GetCommentsAsync(Arg.Is<string>(x => x.Contains($"/pt-br/watch/{episodeId}/{episodeSlugTitle}")),
+                new CultureInfo("pt-BR"),
+                Arg.Any<CancellationToken>());
+    }
+    
+    [Fact]
+    public async Task ReturnsFailedAndStoresNothing_WhenFallbackSearchFails_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var episodeId = CrunchyrollIdFaker.Generate();
+        var episodeSlugTitle = CrunchyrollSlugFaker.Generate();
+        
+        _repository
+            .CommentsForEpisodeExistsAsync(episodeId, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(episodeSlugTitle);
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(
+                Result.Ok<IReadOnlyList<SearchResponse>>([]), 
+                Result.Fail<IReadOnlyList<SearchResponse>>("error"));
+
+        //Act
+        var command = new ExtractCommentsCommand(episodeId, new CultureInfo("pt-BR"));
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsFailed.Should().BeTrue();
+
+        await _repository
+            .DidNotReceive()
+            .AddCommentsAsync(Arg.Any<EpisodeComments>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FallsBackToEnglishPage_WhenLocalizedSnapshotsAreNotUsable_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var id = CrunchyrollIdFaker.Generate();
+        var slugTitle = CrunchyrollSlugFaker.Generate();
+
+        _repository
+            .CommentsForEpisodeExistsAsync(id, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(slugTitle);
+
+        //wayback machine returns the oldest snapshot first
+        var snapshots = Enumerable.Range(1, 3)
+            .Select(day => _fixture.Create<SearchResponse>() with { Timestamp = new DateTime(2024, 6, day) })
+            .ToList();
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>(snapshots));
+
+        //loading screen, failed download, loading screen
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Is<string>(x => x.Contains("/pt-br/watch/")), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(
+                Result.Fail<IReadOnlyList<CommentItem>>(ExtractCommentsErrorCodes.HtmlExtractorInvalidCrunchyrollCommentsPage),
+                Result.Fail<IReadOnlyList<CommentItem>>(ExtractCommentsErrorCodes.HtmlUrlRequestFailed),
+                Result.Fail<IReadOnlyList<CommentItem>>(ExtractCommentsErrorCodes.HtmlExtractorInvalidCrunchyrollCommentsPage));
+
+        var items = new List<CommentItem>
+        {
+            new() { Author = "Author", Message = "Message", AvatarIconUri = string.Empty }
+        };
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Is<string>(x => x.Contains("crunchyroll.com/watch/")), new CultureInfo("en-US"), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<CommentItem>>(items));
+
+        EpisodeComments actual = null!;
+        _repository
+            .AddCommentsAsync(Arg.Do<EpisodeComments>(x => actual = x), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractCommentsCommand(id, new CultureInfo("pt-BR"));
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        actual.Language.Should().Be("pt-BR");
+        JsonSerializer.Deserialize<CommentItem[]>(actual.Comments).Should().BeEquivalentTo(items);
+
+        //all localized snapshots are tried from newest to oldest, after that the newest english snapshot
+        Received.InOrder(() =>
+        {
+            _htmlCommentsExtractor.GetCommentsAsync(Arg.Is<string>(x => x.Contains("/20240603000000/crunchyroll.com/pt-br/watch/")), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>());
+            _htmlCommentsExtractor.GetCommentsAsync(Arg.Is<string>(x => x.Contains("/20240602000000/crunchyroll.com/pt-br/watch/")), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>());
+            _htmlCommentsExtractor.GetCommentsAsync(Arg.Is<string>(x => x.Contains("/20240601000000/crunchyroll.com/pt-br/watch/")), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>());
+            _htmlCommentsExtractor.GetCommentsAsync(Arg.Is<string>(x => x.Contains("/20240603000000/crunchyroll.com/watch/")), new CultureInfo("en-US"), Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Fact]
+    public async Task UsesOlderLocalizedSnapshot_WhenNewestIsNotUsable_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var id = CrunchyrollIdFaker.Generate();
+        var slugTitle = CrunchyrollSlugFaker.Generate();
+
+        _repository
+            .CommentsForEpisodeExistsAsync(id, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(slugTitle);
+
+        //wayback machine returns the oldest snapshot first
+        var snapshots = Enumerable.Range(1, 3)
+            .Select(day => _fixture.Create<SearchResponse>() with { Timestamp = new DateTime(2024, 6, day) })
+            .ToList();
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>(snapshots));
+
+        var items = new List<CommentItem>
+        {
+            new() { Author = "Author", Message = "Message", AvatarIconUri = string.Empty }
+        };
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(
+                Result.Fail<IReadOnlyList<CommentItem>>(ExtractCommentsErrorCodes.HtmlExtractorInvalidCrunchyrollCommentsPage),
+                Result.Ok<IReadOnlyList<CommentItem>>(items));
+
+        EpisodeComments actual = null!;
+        _repository
+            .AddCommentsAsync(Arg.Do<EpisodeComments>(x => actual = x), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractCommentsCommand(id, new CultureInfo("pt-BR"));
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        JsonSerializer.Deserialize<CommentItem[]>(actual.Comments).Should().BeEquivalentTo(items);
+
+        await _htmlCommentsExtractor
+            .Received(2)
+            .GetCommentsAsync(Arg.Is<string>(x => x.Contains("/pt-br/watch/")), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>());
+
+        await _waybackMachineClient
+            .Received(1)
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
     }
 }

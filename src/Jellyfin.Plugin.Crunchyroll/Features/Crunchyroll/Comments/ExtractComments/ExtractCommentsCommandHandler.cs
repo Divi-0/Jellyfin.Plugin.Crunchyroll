@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Web;
 using FluentResults;
 using FluentResults.Extensions;
+using Jellyfin.Plugin.Crunchyroll.Common;
 using Jellyfin.Plugin.Crunchyroll.Configuration;
 using Jellyfin.Plugin.Crunchyroll.Contracts.Comments;
 using Jellyfin.Plugin.Crunchyroll.Domain.Constants;
@@ -32,6 +33,7 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
     private readonly ILogger<ExtractCommentsCommandHandler> _logger;
 
     private static readonly DateTime DateWhenCommentsWereDeleted = new DateTime(2024, 07, 10);
+    private static readonly CultureInfo FallbackLanguage = new CultureInfo("en-US");
 
     public ExtractCommentsCommandHandler(IHtmlCommentsExtractor extractor, IExtractCommentsRepository repository,
         PluginConfiguration config, IWaybackMachineClient waybackMachineClient, IAddAvatarService addAvatarService,
@@ -74,44 +76,24 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
             return Result.Fail(ErrorCodes.NotFound);
         }
         
-        var crunchyrollUrl = Path.Combine(
-                _config.CrunchyrollUrl.Contains("www") ? _config.CrunchyrollUrl.Split("www.")[1] : _config.CrunchyrollUrl.Split("//")[1], 
-                request.Language.TwoLetterISOLanguageName == "en" ? string.Empty : request.Language.TwoLetterISOLanguageName,
-                "watch",
-                request.EpisodeId,
-                slugTitleResult.Value)
-            .Replace('\\', '/');
-        
-        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), DateWhenCommentsWereDeleted, cancellationToken);
+        var commentsResult = await GetCommentsFromSnapshotsAsync(request.EpisodeId, slugTitleResult.Value, request.Language, cancellationToken);
 
-        if (searchResult.IsFailed)
+        if (_config.IsWaybackMachineEnglishFallbackEnabled 
+            && commentsResult is { IsSuccess: true, Value: null } 
+            && !IsEnglish(request.Language))
         {
-            return searchResult.ToResult();
+            _logger.LogDebug("No usable snapshot found for {Id} in language {Language}. Falling back to the english page", 
+                request.EpisodeId, request.Language.Name);
+            
+            commentsResult = await GetCommentsFromSnapshotsAsync(request.EpisodeId, slugTitleResult.Value, FallbackLanguage, cancellationToken);
         }
 
-        //if invalid html error: retry with next timestamp; from last to first
-        var commentsResult = Result.Ok<IReadOnlyList<CommentItem>>([]);
-        for (var index = searchResult.Value.Count - 1; index >= 0; index--)
+        if (commentsResult.IsFailed)
         {
-            var searchResponse = searchResult.Value[index];
-            var snapshotUrl = Path.Combine(
-                    _config.ArchiveOrgUrl,
-                    "web",
-                    searchResponse.Timestamp.ToString("yyyyMMddHHmmss"),
-                    crunchyrollUrl)
-                .Replace('\\', '/');
-
-            commentsResult = await _extractor.GetCommentsAsync(snapshotUrl, request.Language, cancellationToken);
-
-            if (commentsResult.IsFailed)
-            {
-                continue;
-            }
-
-            break;
+            return commentsResult.ToResult();
         }
 
-        var comments = commentsResult.ValueOrDefault ?? [];
+        var comments = commentsResult.Value ?? [];
         
         await HandleAvatarUris(comments, cancellationToken);
 
@@ -127,6 +109,55 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
             ? dbResult 
             : Result.Ok();
     }
+
+    /// <returns>
+    /// failed, when the search failed; null, when there is no snapshot or no snapshot contains a usable page
+    /// </returns>
+    private async Task<Result<IReadOnlyList<CommentItem>?>> GetCommentsFromSnapshotsAsync(string episodeId, string slugTitle, 
+        CultureInfo pageLanguage, CancellationToken cancellationToken)
+    {
+        var crunchyrollUrl = GetCrunchyrollUrl(episodeId, slugTitle, pageLanguage);
+        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), DateWhenCommentsWereDeleted, cancellationToken);
+
+        if (searchResult.IsFailed)
+        {
+            return searchResult.ToResult();
+        }
+
+        //not usable, e.g. only the loading screen was archived: retry with next timestamp; from last to first
+        for (var index = searchResult.Value.Count - 1; index >= 0; index--)
+        {
+            var searchResponse = searchResult.Value[index];
+            var snapshotUrl = Path.Combine(
+                    _config.ArchiveOrgUrl,
+                    "web",
+                    searchResponse.Timestamp.ToString("yyyyMMddHHmmss"),
+                    crunchyrollUrl)
+                .Replace('\\', '/');
+
+            var commentsResult = await _extractor.GetCommentsAsync(snapshotUrl, pageLanguage, cancellationToken);
+
+            if (commentsResult.IsSuccess)
+            {
+                return Result.Ok<IReadOnlyList<CommentItem>?>(commentsResult.Value);
+            }
+        }
+
+        return Result.Ok<IReadOnlyList<CommentItem>?>(null);
+    }
+
+    private string GetCrunchyrollUrl(string episodeId, string slugTitle, CultureInfo language)
+    {
+        return Path.Combine(
+                _config.CrunchyrollUrl.Contains("www") ? _config.CrunchyrollUrl.Split("www.")[1] : _config.CrunchyrollUrl.Split("//")[1], 
+                language.GetCrunchyrollUrlLanguage(),
+                "watch",
+                episodeId,
+                slugTitle)
+            .Replace('\\', '/');
+    }
+
+    private static bool IsEnglish(CultureInfo language) => language.TwoLetterISOLanguageName == "en";
 
     private async ValueTask HandleAvatarUris(IReadOnlyCollection<CommentItem> comments, CancellationToken cancellationToken)
     {

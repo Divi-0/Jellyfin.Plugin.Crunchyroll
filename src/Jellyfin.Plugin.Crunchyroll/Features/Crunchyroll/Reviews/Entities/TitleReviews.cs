@@ -5,6 +5,11 @@ namespace Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.Entities;
 
 public record TitleReviews
 {
+    /// <summary>
+    /// Value of <see cref="Reviews"/>, when no reviews were found
+    /// </summary>
+    public const string EmptyReviews = "[]";
+    
     public Guid Id { get; init; } = default;
     public required string CrunchyrollSeriesId { get; init; }
     /// <summary>

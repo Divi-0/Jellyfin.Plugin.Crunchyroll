@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Web;
 using FluentResults;
 using FluentResults.Extensions;
+using Jellyfin.Plugin.Crunchyroll.Common;
 using Jellyfin.Plugin.Crunchyroll.Configuration;
 using Jellyfin.Plugin.Crunchyroll.Contracts.Reviews;
 using Jellyfin.Plugin.Crunchyroll.Domain.Constants;
@@ -40,6 +41,7 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
     private readonly IAddAvatarService _addAvatarService;
 
     private static readonly DateTime DateWhenReviewsWereDeleted = new DateTime(2024, 07, 10);
+    private static readonly CultureInfo FallbackLanguage = new CultureInfo("en-US");
     
     public ExtractReviewsCommandHandler(IWaybackMachineClient waybackMachineClient, PluginConfiguration config, 
         IHtmlReviewsExtractor htmlReviewsExtractor, IAddReviewsRepistory addReviewsRepistory, IGetReviewsRepository getReviewsRepository,
@@ -56,18 +58,16 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
     
     public async ValueTask<Result> Handle(ExtractReviewsCommand request, CancellationToken cancellationToken)
     {
-        var hasReviewsResult = await HasTitleAnyReviews(request.TitleId, request.Language, cancellationToken);
+        var hasReviewsResult = await HasStoredReviews(request.TitleId, request.Language, cancellationToken);
 
         if (hasReviewsResult.IsFailed)
         {
             return hasReviewsResult.ToResult();
         }
 
-        var hasTitleAnyReviews = hasReviewsResult.Value;
-
-        if (hasTitleAnyReviews)
+        if (hasReviewsResult.Value)
         {
-            _logger.LogDebug("Title with id {TitleId} already has reviews", request.TitleId);
+            _logger.LogDebug("Reviews of title with id {TitleId} were already searched. Skipping...", request.TitleId);
             return Result.Fail(ExtractReviewsErrorCodes.TitleAlreadyHasReviews);
         }
 
@@ -87,45 +87,24 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
             return Result.Fail(ErrorCodes.NotFound);
         }
         
-        var twoLetterIsoLanguageName = request.Language.TwoLetterISOLanguageName;
-        var crunchyrollUrl = Path.Combine(
-                _config.CrunchyrollUrl.Contains("www") ? _config.CrunchyrollUrl.Split("www.")[1] : _config.CrunchyrollUrl.Split("//")[1], 
-                twoLetterIsoLanguageName == "en" ? string.Empty : twoLetterIsoLanguageName,
-            "series",
-            request.TitleId, 
-                slugTitle)
-            .Replace('\\', '/');
-        
-        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), DateWhenReviewsWereDeleted, cancellationToken);
+        var reviewsResult = await GetReviewsFromSnapshotsAsync(request.TitleId, slugTitle, request.Language, cancellationToken);
 
-        if (searchResult.IsFailed)
+        if (_config.IsWaybackMachineEnglishFallbackEnabled 
+            && reviewsResult is { IsSuccess: true, Value: null } 
+            && !IsEnglish(request.Language))
         {
-            return searchResult.ToResult();
+            _logger.LogDebug("No usable snapshot found for {Id} in language {Language}. Falling back to the english page", 
+                request.TitleId, request.Language.Name);
+            
+            reviewsResult = await GetReviewsFromSnapshotsAsync(request.TitleId, slugTitle, FallbackLanguage, cancellationToken);
         }
 
-        //if invalid html error: retry with next timestamp; from last to first
-        var reviewsResult = Result.Ok<IReadOnlyList<ReviewItem>>([]);
-        for (var index = searchResult.Value.Count - 1; index >= 0; index--)
+        if (reviewsResult.IsFailed)
         {
-            var searchResponse = searchResult.Value[index];
-            var snapshotUrl = Path.Combine(
-                    _config.ArchiveOrgUrl,
-                    "web",
-                    searchResponse.Timestamp.ToString("yyyyMMddHHmmss"),
-                    crunchyrollUrl)
-                .Replace('\\', '/');
-
-            reviewsResult = await _htmlReviewsExtractor.GetReviewsAsync(snapshotUrl, request.Language, cancellationToken);
-
-            if (reviewsResult.IsFailed)
-            {
-                continue;
-            }
-
-            break;
+            return reviewsResult.ToResult();
         }
 
-        var reviews = reviewsResult.ValueOrDefault ?? [];
+        var reviews = reviewsResult.Value ?? [];
         
         await StoreAvatarImagesAndRemoveWebArchivePrefixFromImageUrl(reviews, cancellationToken);
 
@@ -141,6 +120,55 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
             ? Result.Ok() 
             : dbResult;
     }
+
+    /// <returns>
+    /// failed, when the search failed; null, when there is no snapshot or no snapshot contains a usable page
+    /// </returns>
+    private async Task<Result<IReadOnlyList<ReviewItem>?>> GetReviewsFromSnapshotsAsync(string titleId, string slugTitle, 
+        CultureInfo pageLanguage, CancellationToken cancellationToken)
+    {
+        var crunchyrollUrl = GetCrunchyrollUrl(titleId, slugTitle, pageLanguage);
+        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), DateWhenReviewsWereDeleted, cancellationToken);
+
+        if (searchResult.IsFailed)
+        {
+            return searchResult.ToResult();
+        }
+
+        //not usable, e.g. only the loading screen was archived: retry with next timestamp; from last to first
+        for (var index = searchResult.Value.Count - 1; index >= 0; index--)
+        {
+            var searchResponse = searchResult.Value[index];
+            var snapshotUrl = Path.Combine(
+                    _config.ArchiveOrgUrl,
+                    "web",
+                    searchResponse.Timestamp.ToString("yyyyMMddHHmmss"),
+                    crunchyrollUrl)
+                .Replace('\\', '/');
+
+            var reviewsResult = await _htmlReviewsExtractor.GetReviewsAsync(snapshotUrl, pageLanguage, cancellationToken);
+
+            if (reviewsResult.IsSuccess)
+            {
+                return Result.Ok<IReadOnlyList<ReviewItem>?>(reviewsResult.Value);
+            }
+        }
+
+        return Result.Ok<IReadOnlyList<ReviewItem>?>(null);
+    }
+
+    private string GetCrunchyrollUrl(string titleId, string slugTitle, CultureInfo language)
+    {
+        return Path.Combine(
+                _config.CrunchyrollUrl.Contains("www") ? _config.CrunchyrollUrl.Split("www.")[1] : _config.CrunchyrollUrl.Split("//")[1], 
+                language.GetCrunchyrollUrlLanguage(),
+                "series",
+                titleId, 
+                slugTitle)
+            .Replace('\\', '/');
+    }
+
+    private static bool IsEnglish(CultureInfo language) => language.TwoLetterISOLanguageName == "en";
 
     private async Task StoreAvatarImagesAndRemoveWebArchivePrefixFromImageUrl(IReadOnlyList<ReviewItem> reviews, 
         CancellationToken cancellationToken)
@@ -160,7 +188,10 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
         });
     }
 
-    private async ValueTask<Result<bool>> HasTitleAnyReviews(string titleId, CultureInfo language, CancellationToken cancellationToken)
+    /// <summary>
+    /// Stored empty reviews count too: the title was already searched and has no reviews, so it is not searched again
+    /// </summary>
+    private async ValueTask<Result<bool>> HasStoredReviews(string titleId, CultureInfo language, CancellationToken cancellationToken)
     {
         var result = await _getReviewsRepository.GetReviewsForTitleIdAsync(titleId, language, cancellationToken);
 
@@ -169,11 +200,6 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
             return result.ToResult();
         }
 
-        if (result.Value is null)
-        {
-            return false;
-        }
-        
-        return result.Value.Count != 0;
+        return result.Value is not null;
     }
 }

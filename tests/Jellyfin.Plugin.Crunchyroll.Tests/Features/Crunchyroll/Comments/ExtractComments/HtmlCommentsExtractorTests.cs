@@ -109,7 +109,15 @@ public class HtmlCommentsExtractorTests
     [InlineData("71k", 71000, "en-US")]
     [InlineData("5k+", 5000, "en-US")]
     [InlineData("13.4k", 13400, "en-US")]
-    public async Task LikesWithKAreTranslatedToThousand_WhenSuccessful_GivenValidUrl(string likesAsString, 
+    [InlineData("Like", 0, "en-US")]
+    [InlineData("Curtir", 0, "pt-BR")]
+    [InlineData("1.2k", 1200, "pt-BR")]
+    [InlineData("1,2 mil", 1200, "pt-BR")]
+    [InlineData("1.234", 1234, "pt-BR")]
+    [InlineData("1,234", 1234, "en-US")]
+    [InlineData("1.5M", 1500000, "en-US")]
+    [InlineData("3 xyz", 0, "en-US")]
+    public async Task LikesTextIsConvertedToNumber_WhenSuccessful_GivenValidUrl(string likesAsString, 
         int likesAsNumber, string language)
     {
         //Arrange
@@ -172,5 +180,23 @@ public class HtmlCommentsExtractorTests
         });
         
         _mockHttpMessageHandler.GetMatchCount(mockedRequest).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ReturnsEmptyList_WhenCommentsSectionHasNoComments_GivenValidUrl()
+    {
+        //Arrange
+        var url = new Faker().Internet.Url();
+
+        _mockHttpMessageHandler
+            .When(url)
+            .Respond("text/html", "<html><body><div class='erc-comments'></div></body></html>");
+        
+        //Act
+        var result = await _sut.GetCommentsAsync(url, new CultureInfo("pt-BR"), CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeEmpty();
     }
 }

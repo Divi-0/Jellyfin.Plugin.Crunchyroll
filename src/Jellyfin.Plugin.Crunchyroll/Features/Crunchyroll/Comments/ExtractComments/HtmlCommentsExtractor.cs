@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -70,6 +71,11 @@ public partial class HtmlCommentsExtractor : IHtmlCommentsExtractor
         var comments = new List<CommentItem>();
 
         var commentElements = commentsParentElement.SelectNodes(".//div[contains(@class, 'comment--')]");
+        if (commentElements is null)
+        {
+            return comments; //page has a comments section, but nobody commented
+        }
+        
         foreach (var commentElement in commentElements)
         {
             var spoilerElement = commentElement.SelectSingleNode(".//div[contains(@class, 'comment-spoiler')]");
@@ -120,35 +126,36 @@ public partial class HtmlCommentsExtractor : IHtmlCommentsExtractor
 
     private int ConvertLikesToInt(string likes, CultureInfo language)
     {
-        if (int.TryParse(likes, out var result))
+        if (int.TryParse(likes, NumberStyles.Integer | NumberStyles.AllowThousands, language, out var result))
         {
             return result;
         }
         
-        if (likes.Equals("like", StringComparison.OrdinalIgnoreCase))
+        if (!likes.Any(char.IsDigit))
         {
-            return 0; //the like button contains the text "Like", when the comment has zero likes
+            return 0; //the like button contains only the localized text "Like", when the comment has zero likes
         }
         
         var match = NumberAndUnitRegex().Match(likes);
-        
-        if (!match.Success)
+        var multiplier = match.Groups[2].Value.ToLowerInvariant() switch
         {
-            throw new NotImplementedException("likes value is not implemented");
-        }
+            "k" or "mil" => 1_000,
+            "m" or "mi" => 1_000_000,
+            _ => 0
+        };
         
-        var number = match.Groups[1].Value;
-        var unit = match.Groups[2].Value;
-
-        if (!unit.Equals("k", StringComparison.OrdinalIgnoreCase))
+        if (multiplier == 0)
         {
-            throw new NotImplementedException($"value '{likes}' can not be converted");
+            //do not lose all comments of the episode because of one unknown number format
+            _logger.LogWarning("Likes value '{Likes}' can not be converted, using 0 likes", likes);
+            return 0;
         }
 
-        var decimalValue = Convert.ToDecimal(number, language);
-        return Convert.ToInt32(Math.Round(decimalValue * 1000));
+        //a shortened number has no thousands separator, so "." and "," are always the decimal separator
+        var number = decimal.Parse(match.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
+        return Convert.ToInt32(Math.Round(number * multiplier));
     }
 
-    [GeneratedRegex("([0-9]*(?:\\.[0-9]*)?)(.)")]
+    [GeneratedRegex(@"([0-9]+(?:[.,][0-9]+)?)\s*(\p{L}+)")]
     private static partial Regex NumberAndUnitRegex();
 }

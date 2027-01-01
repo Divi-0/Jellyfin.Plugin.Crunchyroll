@@ -77,6 +77,7 @@ public class ReviewsRepistory : IAddReviewsRepistory, IGetReviewsRepository
                 .Where(x =>
                     x.CrunchyrollSeriesId == titleId &&
                     x.Language == language.Name)
+                .OrderBy(x => x.Reviews == TitleReviews.EmptyReviews) //older versions stored several rows, prefer the one with reviews
                 .Select(x => x.Reviews)
                 .FirstOrDefaultAsync(cancellationToken);
 

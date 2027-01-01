@@ -36,5 +36,6 @@ public class PluginConfiguration : BasePluginConfiguration
     //Other
     public bool IsFeatureReviewsEnabled { get; set; } = false;
     public bool IsFeatureCommentsEnabled { get; set; } = false;
+    public bool IsWaybackMachineEnglishFallbackEnabled { get; set; } = false;
     public int CrunchyrollUpdateThresholdInDays { get; set; } = 1;
 }

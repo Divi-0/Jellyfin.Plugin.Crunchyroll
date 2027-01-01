@@ -194,6 +194,15 @@
                     </div>
                 </div>
                 <div class="inputContainer">
+                    <label class="emby-checkbox-label">
+                        <input id="IsWaybackMachineEnglishFallbackEnabled" name="IsWaybackMachineEnglishFallbackEnabled" type="checkbox" is="emby-checkbox"/>
+                        <span id="IsWaybackMachineEnglishFallbackEnabled-span">IsWaybackMachineEnglishFallbackEnabled</span>
+                    </label>
+                    <div class="fieldDescription">
+                        Uses the english reviews & comments, when the wayback machine has no usable snapshot for the metadata language of the item
+                    </div>
+                </div>
+                <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="WaybackMachineWaitTimeoutInSeconds">WaybackMachineWaitTimeoutInSeconds</label>
                     <input id="WaybackMachineWaitTimeoutInSeconds" name="WaybackMachineWaitTimeoutInSeconds" type="number" is="emby-input" min="0" />
                     <div class="fieldDescription">Timeout in seconds; This timeout only occurs when the request to wayback machine is throttled
@@ -324,6 +333,7 @@
                     document.querySelector('#CrunchyrollUpdateThresholdInDays').value = config.CrunchyrollUpdateThresholdInDays;
                     document.querySelector('#IsFeatureReviewsEnabled').checked = config.IsFeatureReviewsEnabled;
                     document.querySelector('#IsFeatureCommentsEnabled').checked = config.IsFeatureCommentsEnabled;
+                    document.querySelector('#IsWaybackMachineEnglishFallbackEnabled').checked = config.IsWaybackMachineEnglishFallbackEnabled;
                     document.querySelector('#WaybackMachineWaitTimeoutInSeconds').value = config.WaybackMachineWaitTimeoutInSeconds;
                     document.querySelector('#FlareSolverrUrl').value = config.FlareSolverrUrl;
                     document.querySelector('#FlareSolverrMitmProxyUrl').value = config.FlareSolverrMitmProxyUrl;
@@ -361,6 +371,7 @@
                     config.FlareSolverrMitmProxyUrl = document.querySelector('#FlareSolverrMitmProxyUrl').value;
                     config.IsFeatureReviewsEnabled = document.querySelector('#IsFeatureReviewsEnabled').checked;
                     config.IsFeatureCommentsEnabled = document.querySelector('#IsFeatureCommentsEnabled').checked;
+                    config.IsWaybackMachineEnglishFallbackEnabled = document.querySelector('#IsWaybackMachineEnglishFallbackEnabled').checked;
                     
                     config.IsFeatureSeriesTitleEnabled = document.querySelector('#IsFeatureSeriesTitleEnabled').checked;
                     config.IsFeatureSeriesDescriptionEnabled = document.querySelector('#IsFeatureSeriesDescriptionEnabled').checked;
