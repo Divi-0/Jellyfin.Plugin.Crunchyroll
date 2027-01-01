@@ -90,10 +90,10 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
         var reviewsResult = await GetReviewsFromSnapshotsAsync(request.TitleId, slugTitle, request.Language, cancellationToken);
 
         if (_config.IsWaybackMachineEnglishFallbackEnabled 
-            && reviewsResult is { IsSuccess: true, Value: null } 
+            && reviewsResult is { IsSuccess: true, Value.Count: 0 } 
             && !IsEnglish(request.Language))
         {
-            _logger.LogDebug("No usable snapshot found for {Id} in language {Language}. Falling back to the english page", 
+            _logger.LogDebug("No reviews found for {Id} in language {Language}. Falling back to the english page", 
                 request.TitleId, request.Language.Name);
             
             reviewsResult = await GetReviewsFromSnapshotsAsync(request.TitleId, slugTitle, FallbackLanguage, cancellationToken);
@@ -104,7 +104,7 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
             return reviewsResult.ToResult();
         }
 
-        var reviews = reviewsResult.Value ?? [];
+        var reviews = reviewsResult.Value;
         
         await StoreAvatarImagesAndRemoveWebArchivePrefixFromImageUrl(reviews, cancellationToken);
 
@@ -122,9 +122,10 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
     }
 
     /// <returns>
-    /// failed, when the search failed; null, when there is no snapshot or no snapshot contains a usable page
+    /// failed, when archive.org could not be reached or returned an error and no reviews were found;
+    /// empty, when there is no snapshot, no snapshot contains a usable page or the page has no reviews
     /// </returns>
-    private async Task<Result<IReadOnlyList<ReviewItem>?>> GetReviewsFromSnapshotsAsync(string titleId, string slugTitle, 
+    private async Task<Result<IReadOnlyList<ReviewItem>>> GetReviewsFromSnapshotsAsync(string titleId, string slugTitle, 
         CultureInfo pageLanguage, CancellationToken cancellationToken)
     {
         var crunchyrollUrl = GetCrunchyrollUrl(titleId, slugTitle, pageLanguage);
@@ -134,6 +135,9 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
         {
             return searchResult.ToResult();
         }
+
+        IReadOnlyList<ReviewItem> reviews = [];
+        var hasFailedRequest = false;
 
         //not usable, e.g. only the loading screen was archived: retry with next timestamp; from last to first
         for (var index = searchResult.Value.Count - 1; index >= 0; index--)
@@ -150,11 +154,23 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
 
             if (reviewsResult.IsSuccess)
             {
-                return Result.Ok<IReadOnlyList<ReviewItem>?>(reviewsResult.Value);
+                reviews = reviewsResult.Value;
+                break;
             }
+
+            hasFailedRequest |= reviewsResult.HasError(x => x.Message == ExtractReviewsErrorCodes.HtmlUrlRequestFailed);
         }
 
-        return Result.Ok<IReadOnlyList<ReviewItem>?>(null);
+        if (reviews.Count == 0 && hasFailedRequest)
+        {
+            //a failed request (e.g. timeout or 429) does not mean that there are no reviews;
+            //nothing is stored, so the title is searched again with the next scan
+            _logger.LogWarning("No reviews found for title with id {Id}, but at least one snapshot request failed. " +
+                               "Retrying with the next scan", titleId);
+            return Result.Fail(ExtractReviewsErrorCodes.HtmlUrlRequestFailed);
+        }
+
+        return Result.Ok(reviews);
     }
 
     private string GetCrunchyrollUrl(string titleId, string slugTitle, CultureInfo language)

@@ -948,7 +948,7 @@ public class ExtractReviewsCommandTests
     }
     
     [Fact]
-    public async Task DoesNotFallBackToEnglishPage_WhenLocalizedUrlHasSnapshot_GivenNonEnglishLanguage()
+    public async Task DoesNotFallBackToEnglishPage_WhenLocalizedPageHasReviews_GivenNonEnglishLanguage()
     {
         //Arrange
         _config.IsWaybackMachineEnglishFallbackEnabled = true;
@@ -967,9 +967,14 @@ public class ExtractReviewsCommandTests
             .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
             .Returns(Result.Ok<IReadOnlyList<SearchResponse>>([_fixture.Create<SearchResponse>()]));
 
+        _addAvatarService
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Fail("error"));
+
+        var items = _fixture.CreateMany<ReviewItem>().ToList();
         _htmlReviewsExtractor
             .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
-            .Returns(Result.Ok<IReadOnlyList<ReviewItem>>([]));
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>>(items));
 
         _repistory
             .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>())
@@ -1071,13 +1076,10 @@ public class ExtractReviewsCommandTests
             .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
             .Returns(Result.Ok<IReadOnlyList<SearchResponse>>(snapshots));
 
-        //loading screen, failed download, loading screen
+        //only loading screens were archived
         _htmlReviewsExtractor
             .GetReviewsAsync(Arg.Is<string>(x => x.Contains("/pt-br/series/")), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
-            .Returns(
-                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage),
-                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlUrlRequestFailed),
-                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage));
+            .Returns(Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage));
 
         var items = _fixture.CreateMany<ReviewItem>().ToList();
         _htmlReviewsExtractor
@@ -1193,5 +1195,231 @@ public class ExtractReviewsCommandTests
         await _waybackMachineClient
             .DidNotReceive()
             .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReturnsFailedAndStoresNothing_WhenNewestSnapshotRequestFailsAndNothingWasFound_GivenId(bool isOlderPageEmpty)
+    {
+        //Arrange
+        var id = _fixture.Create<string>();
+
+        _repository
+            .GetReviewsForTitleIdAsync(id, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>(_fixture.CreateMany<SearchResponse>(2).ToList()));
+
+        //older page: has a section without entries, or only the loading screen was archived
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(
+                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlUrlRequestFailed),
+                isOlderPageEmpty
+                    ? Result.Ok<IReadOnlyList<ReviewItem>>([])
+                    : Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage));
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = id, Language = new CultureInfo("en-US") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.Errors.Should().Contain(x => x.Message == ExtractReviewsErrorCodes.HtmlUrlRequestFailed);
+
+        await _htmlReviewsExtractor
+            .Received(2)
+            .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>());
+
+        await _repistory
+            .DidNotReceive()
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DoesNotFallBackToEnglishPageAndStoresNothing_WhenLocalizedSnapshotRequestFails_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var id = _fixture.Create<string>();
+
+        _repository
+            .GetReviewsForTitleIdAsync(id, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>(_fixture.CreateMany<SearchResponse>(3).ToList()));
+
+        //loading screen, failed download, loading screen
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>())
+            .Returns(
+                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage),
+                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlUrlRequestFailed),
+                Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage));
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = id, Language = new CultureInfo("pt-BR") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.Errors.Should().Contain(x => x.Message == ExtractReviewsErrorCodes.HtmlUrlRequestFailed);
+
+        //only the localized page is searched and all of its snapshots are tried
+        await _waybackMachineClient
+            .Received(1)
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+        await _htmlReviewsExtractor
+            .Received(3)
+            .GetReviewsAsync(Arg.Is<string>(x => x.Contains("/pt-br/series/")), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>());
+        await _htmlReviewsExtractor
+            .DidNotReceive()
+            .GetReviewsAsync(Arg.Any<string>(), new CultureInfo("en-US"), Arg.Any<CancellationToken>());
+
+        await _repistory
+            .DidNotReceive()
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ReturnsFailedAndStoresNothing_WhenFallbackSnapshotRequestFails_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var id = _fixture.Create<string>();
+
+        _repository
+            .GetReviewsForTitleIdAsync(id, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(
+                Result.Ok<IReadOnlyList<SearchResponse>>([]),
+                Result.Ok<IReadOnlyList<SearchResponse>>([_fixture.Create<SearchResponse>()]));
+
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), new CultureInfo("en-US"), Arg.Any<CancellationToken>())
+            .Returns(Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlUrlRequestFailed));
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = id, Language = new CultureInfo("pt-BR") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.Errors.Should().Contain(x => x.Message == ExtractReviewsErrorCodes.HtmlUrlRequestFailed);
+
+        await _repistory
+            .DidNotReceive()
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FallsBackToEnglishPage_WhenLocalizedPageHasNoReviews_GivenNonEnglishLanguage()
+    {
+        //Arrange
+        _config.IsWaybackMachineEnglishFallbackEnabled = true;
+        var id = _fixture.Create<string>();
+
+        _repository
+            .GetReviewsForTitleIdAsync(id, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _addAvatarService
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Fail("error"));
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>([_fixture.Create<SearchResponse>()]));
+
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), new CultureInfo("pt-BR"), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>>([]));
+
+        var items = _fixture.CreateMany<ReviewItem>().ToList();
+
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), new CultureInfo("en-US"), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>>(items));
+
+        TitleReviews actual = null!;
+        _repistory
+            .AddReviewsForTitleIdAsync(Arg.Do<TitleReviews>(x => actual = x), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repistory
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = id, Language = new CultureInfo("pt-BR") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        actual.Language.Should().Be("pt-BR");
+        JsonSerializer.Deserialize<ReviewItem[]>(actual.Reviews).Should().BeEquivalentTo(items);
+    }
+
+    [Fact]
+    public async Task StoresEmptyReviews_WhenNoSnapshotContainsReviewsPage_GivenTitleId()
+    {
+        //Arrange
+        var id = _fixture.Create<string>();
+
+        _repository
+            .GetReviewsForTitleIdAsync(id, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<SearchResponse>>(_fixture.CreateMany<SearchResponse>(2).ToList()));
+
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Fail<IReadOnlyList<ReviewItem>>(ExtractReviewsErrorCodes.HtmlExtractorInvalidCrunchyrollReviewsPage));
+
+        _repistory
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repistory
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = id, Language = new CultureInfo("en-US") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+
+        await _repistory
+            .Received(1)
+            .AddReviewsForTitleIdAsync(Arg.Is<TitleReviews>(x => x.Reviews == TitleReviews.EmptyReviews), Arg.Any<CancellationToken>());
     }
 }

@@ -79,10 +79,10 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
         var commentsResult = await GetCommentsFromSnapshotsAsync(request.EpisodeId, slugTitleResult.Value, request.Language, cancellationToken);
 
         if (_config.IsWaybackMachineEnglishFallbackEnabled 
-            && commentsResult is { IsSuccess: true, Value: null } 
+            && commentsResult is { IsSuccess: true, Value.Count: 0 } 
             && !IsEnglish(request.Language))
         {
-            _logger.LogDebug("No usable snapshot found for {Id} in language {Language}. Falling back to the english page", 
+            _logger.LogDebug("No comments found for {Id} in language {Language}. Falling back to the english page", 
                 request.EpisodeId, request.Language.Name);
             
             commentsResult = await GetCommentsFromSnapshotsAsync(request.EpisodeId, slugTitleResult.Value, FallbackLanguage, cancellationToken);
@@ -93,7 +93,7 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
             return commentsResult.ToResult();
         }
 
-        var comments = commentsResult.Value ?? [];
+        var comments = commentsResult.Value;
         
         await HandleAvatarUris(comments, cancellationToken);
 
@@ -111,9 +111,10 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
     }
 
     /// <returns>
-    /// failed, when the search failed; null, when there is no snapshot or no snapshot contains a usable page
+    /// failed, when archive.org could not be reached or returned an error and no comments were found;
+    /// empty, when there is no snapshot, no snapshot contains a usable page or the page has no comments
     /// </returns>
-    private async Task<Result<IReadOnlyList<CommentItem>?>> GetCommentsFromSnapshotsAsync(string episodeId, string slugTitle, 
+    private async Task<Result<IReadOnlyList<CommentItem>>> GetCommentsFromSnapshotsAsync(string episodeId, string slugTitle, 
         CultureInfo pageLanguage, CancellationToken cancellationToken)
     {
         var crunchyrollUrl = GetCrunchyrollUrl(episodeId, slugTitle, pageLanguage);
@@ -123,6 +124,9 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
         {
             return searchResult.ToResult();
         }
+
+        IReadOnlyList<CommentItem> comments = [];
+        var hasFailedRequest = false;
 
         //not usable, e.g. only the loading screen was archived: retry with next timestamp; from last to first
         for (var index = searchResult.Value.Count - 1; index >= 0; index--)
@@ -139,11 +143,23 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
 
             if (commentsResult.IsSuccess)
             {
-                return Result.Ok<IReadOnlyList<CommentItem>?>(commentsResult.Value);
+                comments = commentsResult.Value;
+                break;
             }
+
+            hasFailedRequest |= commentsResult.HasError(x => x.Message == ExtractCommentsErrorCodes.HtmlUrlRequestFailed);
         }
 
-        return Result.Ok<IReadOnlyList<CommentItem>?>(null);
+        if (comments.Count == 0 && hasFailedRequest)
+        {
+            //a failed request (e.g. timeout or 429) does not mean that there are no comments;
+            //nothing is stored, so the episode is searched again with the next scan
+            _logger.LogWarning("No comments found for episode with id {Id}, but at least one snapshot request failed. " +
+                               "Retrying with the next scan", episodeId);
+            return Result.Fail(ExtractCommentsErrorCodes.HtmlUrlRequestFailed);
+        }
+
+        return Result.Ok(comments);
     }
 
     private string GetCrunchyrollUrl(string episodeId, string slugTitle, CultureInfo language)
