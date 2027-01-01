@@ -77,4 +77,21 @@ public class GetCommentsTests
         //Assert
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
+
+    [Fact]
+    public async Task ReturnsNotFound_WhenItemHasNoCrunchyrollId_GivenNonCrunchyrollEpisode()
+    {
+        //Arrange
+        var episode = EpisodeFaker.Generate();
+
+        _libraryManager
+            .RetrieveItem(episode.Id)
+            .Returns(episode);
+        
+        //Act
+        var response = await _httpClient.GetAsync($"api/crunchyrollPlugin/crunchyroll/comments/{episode.Id}");
+        
+        //Assert
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
 }

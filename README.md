@@ -46,7 +46,7 @@ This plugin automatically enriches your Jellyfin anime library with metadata fro
 - Title/Name
 - Description
 - Thumbnail Image
-- Comments via WayBackMachine
+- Comments via WayBackMachine (on the details page and inside the web player)
 
 ### 🎬 Movies
 
@@ -55,7 +55,7 @@ This plugin automatically enriches your Jellyfin anime library with metadata fro
 - Studio
 - Reviews via WayBackMachine
 - Thumbnail Image
-- Comments via WayBackMachine
+- Comments via WayBackMachine (on the details page and inside the web player)
 
 ### 📚 Seasons
 

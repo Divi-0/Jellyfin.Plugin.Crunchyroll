@@ -46,6 +46,8 @@ public class CommentsController : ControllerBase
             switch (commentsResult.Errors.First().Message)
             {
                 case ErrorCodes.CrunchyrollTitleIdNotFound:
+                case ErrorCodes.ItemNotFound:
+                case ErrorCodes.ProviderIdNotSet:
                     return NotFound();
                 case ErrorCodes.FeatureDisabled:
                     return NotFound();
