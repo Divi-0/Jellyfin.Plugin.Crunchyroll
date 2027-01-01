@@ -1,10 +1,8 @@
-using System.Globalization;
 using System.Text.Json;
 using Jellyfin.Plugin.Crunchyroll.Common.Persistence;
 using Jellyfin.Plugin.Crunchyroll.Contracts.Reviews;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.Entites;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.ExtractComments;
-using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.Entities;
 using Jellyfin.Plugin.Crunchyroll.Tests.Integration.Shared;
 using Jellyfin.Plugin.Crunchyroll.Tests.Shared.Faker;
@@ -19,7 +17,6 @@ namespace Jellyfin.Plugin.Crunchyroll.Tests.Integration.Tests.Crunchyroll;
 public class EmptyRowsTests
 {
     private const string PreviousMigration = "20250308154736_BaseEntity_For_CrunchyrollEntities";
-    private static readonly CultureInfo Language = new("pt-BR");
 
     [Fact]
     public async Task RemovesOnlyEmptyNonEnglishRowsOnce_WhenDatabaseIsMigrated_GivenRowsOfOlderVersion()
@@ -68,23 +65,6 @@ public class EmptyRowsTests
 
         //Assert
         result.Value.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task ReturnsReviews_WhenEmptyRowWasStoredFirst_GivenSeriesId()
-    {
-        //Arrange
-        string seriesId = CrunchyrollIdFaker.Generate();
-        await InsertAsync(CreateReviews(seriesId, "pt-BR", "[]"));
-        await InsertAsync(CreateReviews(seriesId, "pt-BR", CreateReviewsJson()));
-
-        //Act
-        await using var dbContext = new CrunchyrollDbContext();
-        var sut = new ReviewsRepistory(dbContext, NullLogger<ReviewsRepistory>.Instance);
-        var result = await sut.GetReviewsForTitleIdAsync(seriesId, Language, CancellationToken.None);
-
-        //Assert
-        result.Value.Should().ContainSingle(x => x.Title == "Title");
     }
 
     private static EpisodeComments CreateComments(string episodeId, string language, string json) => new()

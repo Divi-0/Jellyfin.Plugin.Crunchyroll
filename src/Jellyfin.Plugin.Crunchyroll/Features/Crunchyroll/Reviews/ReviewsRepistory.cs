@@ -77,7 +77,6 @@ public class ReviewsRepistory : IAddReviewsRepistory, IGetReviewsRepository
                 .Where(x =>
                     x.CrunchyrollSeriesId == titleId &&
                     x.Language == language.Name)
-                .OrderBy(x => x.Reviews == TitleReviews.EmptyReviews) //older versions stored several rows, prefer the one with reviews
                 .Select(x => x.Reviews)
                 .FirstOrDefaultAsync(cancellationToken);
 
@@ -101,6 +100,12 @@ public class ReviewsRepistory : IAddReviewsRepistory, IGetReviewsRepository
         try
         {
             await _dbContext.SaveChangesAsync(cancellationToken);
+            return Result.Ok();
+        }
+        catch (DbUpdateException e) when (e.IsUniqueConstraintViolation())
+        {
+            //the same title was refreshed in parallel and the other refresh was faster
+            _logger.LogDebug("Reviews were already stored by a parallel refresh. Skipping...");
             return Result.Ok();
         }
         catch (Exception e)

@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.Crunchyroll.Common.Persistence.Configuration;
 using Jellyfin.Plugin.Crunchyroll.Domain.Entities;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.Entites;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.Entities;
@@ -22,4 +23,11 @@ public class CrunchyrollDbContext : DbContext
     
     protected override void OnConfiguring(DbContextOptionsBuilder options)
         => options.UseSqlite($"Data Source={DbPath}");
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        //the other configurations were never applied and do not match the existing tables
+        modelBuilder.ApplyConfiguration(new EpisodeCommentsConfiguration());
+        modelBuilder.ApplyConfiguration(new TitleReviewsConfiguration());
+    }
 }

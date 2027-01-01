@@ -8,14 +8,12 @@ public class EpisodeCommentsConfiguration : IEntityTypeConfiguration<EpisodeComm
 {
     public void Configure(EntityTypeBuilder<EpisodeComments> builder)
     {
-        builder.ToTable("EpisodeComments");
+        builder.ToTable("Comments");
 
         builder.Property(x => x.Id)
             .IsRequired();
 
-        builder.Property(x => x.Comments)
-            .HasColumnType("jsonb");
-
-        builder.HasIndex(x => new { x.CrunchyrollEpisodeId, x.Language });
+        builder.HasIndex(x => new { x.CrunchyrollEpisodeId, x.Language })
+            .IsUnique();
     }
 }

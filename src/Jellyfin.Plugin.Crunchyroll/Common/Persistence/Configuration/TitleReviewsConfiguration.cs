@@ -8,12 +8,12 @@ public class TitleReviewsConfiguration : IEntityTypeConfiguration<TitleReviews>
 {
     public void Configure(EntityTypeBuilder<TitleReviews> builder)
     {
+        builder.ToTable("Reviews");
+
         builder.Property(x => x.Id)
             .IsRequired();
-        
-        builder.Property(x => x.Reviews)
-            .HasColumnType("jsonb");
-        
-        builder.HasIndex(x => new { x.CrunchyrollSeriesId, x.Language });
+
+        builder.HasIndex(x => new { x.CrunchyrollSeriesId, x.Language })
+            .IsUnique();
     }
 }

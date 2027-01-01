@@ -77,6 +77,12 @@ public class ExtractCommentsRepository : IExtractCommentsRepository
             await _dbContext.SaveChangesAsync(cancellationToken);
             return Result.Ok();
         }
+        catch (DbUpdateException e) when (e.IsUniqueConstraintViolation())
+        {
+            //the same episode was refreshed in parallel and the other refresh was faster
+            _logger.LogDebug("Comments were already stored by a parallel refresh. Skipping...");
+            return Result.Ok();
+        }
         catch (Exception e)
         {
             _logger.LogError(e, "Failed to save changes for comments");

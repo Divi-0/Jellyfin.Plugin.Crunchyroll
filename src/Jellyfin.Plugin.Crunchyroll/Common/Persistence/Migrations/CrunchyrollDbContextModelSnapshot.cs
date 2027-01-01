@@ -15,7 +15,7 @@ namespace Jellyfin.Plugin.Crunchyroll.Common.Persistence.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "8.0.11");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.14");
 
             modelBuilder.Entity("Jellyfin.Plugin.Crunchyroll.Domain.Entities.Episode", b =>
                 {
@@ -185,7 +185,10 @@ namespace Jellyfin.Plugin.Crunchyroll.Common.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("Comments");
+                    b.HasIndex("CrunchyrollEpisodeId", "Language")
+                        .IsUnique();
+
+                    b.ToTable("Comments", (string)null);
                 });
 
             modelBuilder.Entity("Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.Entities.TitleReviews", b =>
@@ -208,7 +211,10 @@ namespace Jellyfin.Plugin.Crunchyroll.Common.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("Reviews");
+                    b.HasIndex("CrunchyrollSeriesId", "Language")
+                        .IsUnique();
+
+                    b.ToTable("Reviews", (string)null);
                 });
 
             modelBuilder.Entity("Jellyfin.Plugin.Crunchyroll.Domain.Entities.Episode", b =>
