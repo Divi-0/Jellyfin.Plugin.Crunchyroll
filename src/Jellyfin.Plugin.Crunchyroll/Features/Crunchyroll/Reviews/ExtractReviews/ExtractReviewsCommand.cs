@@ -9,9 +9,11 @@ using System.Web;
 using FluentResults;
 using FluentResults.Extensions;
 using Jellyfin.Plugin.Crunchyroll.Common;
+using Jellyfin.Plugin.Crunchyroll.Common.Constants;
 using Jellyfin.Plugin.Crunchyroll.Configuration;
 using Jellyfin.Plugin.Crunchyroll.Contracts.Reviews;
 using Jellyfin.Plugin.Crunchyroll.Domain.Constants;
+using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar.AddAvatar;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.Entities;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.GetReviews;
@@ -40,7 +42,6 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
     private readonly ILogger<ExtractReviewsCommandHandler> _logger;
     private readonly IAddAvatarService _addAvatarService;
 
-    private static readonly DateTime DateWhenReviewsWereDeleted = new DateTime(2024, 07, 10);
     private static readonly CultureInfo FallbackLanguage = new CultureInfo("en-US");
     
     public ExtractReviewsCommandHandler(IWaybackMachineClient waybackMachineClient, PluginConfiguration config, 
@@ -129,7 +130,8 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
         CultureInfo pageLanguage, CancellationToken cancellationToken)
     {
         var crunchyrollUrl = GetCrunchyrollUrl(titleId, slugTitle, pageLanguage);
-        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), DateWhenReviewsWereDeleted, cancellationToken);
+        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), 
+            CrunchyrollDates.ReviewsAndCommentsRemoved, cancellationToken);
 
         if (searchResult.IsFailed)
         {
@@ -191,13 +193,25 @@ public class ExtractReviewsCommandHandler : IRequestHandler<ExtractReviewsComman
     {
         var parallelOptions = new ParallelOptions
         {
+            MaxDegreeOfParallelism = AvatarConstants.MaxParallelDownloads,
             CancellationToken = cancellationToken
         };
 
-        await Parallel.ForEachAsync(reviews.Select(x => x.Author), parallelOptions, async (author, token) =>
+        //many authors have the same avatar (e.g. the default avatar), it is requested only once per page
+        var authorsByAvatar = reviews
+            .Select(x => x.Author)
+            .Where(x => !string.IsNullOrWhiteSpace(x.AvatarUri))
+            .GroupBy(x => x.AvatarUri);
+
+        await Parallel.ForEachAsync(authorsByAvatar, parallelOptions, async (authorsWithAvatar, token) =>
         {
-            var addAvatarResult = await _addAvatarService.AddAvatarIfNotExists(author.AvatarUri, token);
-            if (addAvatarResult.IsSuccess)
+            var addAvatarResult = await _addAvatarService.AddAvatarIfNotExists(authorsWithAvatar.Key, token);
+            if (addAvatarResult.IsFailed)
+            {
+                return;
+            }
+
+            foreach (var author in authorsWithAvatar)
             {
                 author.AvatarUri = addAvatarResult.Value;
             }

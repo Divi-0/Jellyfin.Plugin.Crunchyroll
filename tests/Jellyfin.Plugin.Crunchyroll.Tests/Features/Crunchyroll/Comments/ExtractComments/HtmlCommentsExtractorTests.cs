@@ -5,6 +5,7 @@ using System.Text;
 using Bogus;
 using FluentAssertions;
 using Jellyfin.Plugin.Crunchyroll.Configuration;
+using Jellyfin.Plugin.Crunchyroll.Contracts.Comments;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.ExtractComments;
 using Jellyfin.Plugin.Crunchyroll.Tests.Features.Crunchyroll.ExtractReviews.MockHelper;
 using Microsoft.Extensions.Logging;
@@ -198,5 +199,57 @@ public class HtmlCommentsExtractorTests
         //Assert
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ReturnsCommentWithDefaults_WhenOptionalElementsAreMissing_GivenValidUrl()
+    {
+        //Arrange
+        var url = new Faker().Internet.Url();
+
+        _mockHttpMessageHandler
+            .When(url)
+            .Respond("text/html", CreateCommentsPage("<h5>author</h5><p>text</p>"));
+        
+        //Act
+        var result = await _sut.GetCommentsAsync(url, new CultureInfo("en-US"), CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().BeEquivalentTo([new CommentItem
+        {
+            Author = "author",
+            Message = "text",
+            AvatarIconUri = string.Empty,
+            Likes = 0,
+            RepliesCount = 0
+        }]);
+    }
+
+    [Theory]
+    [InlineData("<h5>author</h5>")]
+    [InlineData("<p>text</p>")]
+    [InlineData("")]
+    public async Task IgnoresOnlyUnreadableComment_WhenAuthorOrTextIsMissing_GivenValidUrl(string unreadableComment)
+    {
+        //Arrange
+        var url = new Faker().Internet.Url();
+
+        _mockHttpMessageHandler
+            .When(url)
+            .Respond("text/html", CreateCommentsPage(unreadableComment, "<h5>author</h5><p>text</p>"));
+        
+        //Act
+        var result = await _sut.GetCommentsAsync(url, new CultureInfo("en-US"), CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().ContainSingle().Which.Author.Should().Be("author");
+    }
+
+    private static string CreateCommentsPage(params string[] comments)
+    {
+        var commentElements = comments.Select(x => $"<div class='comment--p2rGy'>{x}</div>");
+        return $"<html><body><div class='erc-comments'>{string.Concat(commentElements)}</div></body></html>";
     }
 }

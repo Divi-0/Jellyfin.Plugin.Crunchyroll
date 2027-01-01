@@ -81,6 +81,11 @@ public class GetReviewsQueryHandler : IRequestHandler<GetReviewsQuery, Result<Re
 
             foreach (var review in reviews)
             {
+                if (string.IsNullOrWhiteSpace(review.Author.AvatarUri))
+                {
+                    continue;
+                }
+                
                 review.Author.AvatarUri = $"/{Routes.Root}/{AvatarConstants.GetAvatarSubRoute}/{UrlEncoder.Default.Encode(review.Author.AvatarUri)}";
             }
             

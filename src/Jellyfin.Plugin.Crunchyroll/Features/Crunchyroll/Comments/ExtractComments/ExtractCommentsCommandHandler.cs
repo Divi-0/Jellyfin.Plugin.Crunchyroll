@@ -10,9 +10,11 @@ using System.Web;
 using FluentResults;
 using FluentResults.Extensions;
 using Jellyfin.Plugin.Crunchyroll.Common;
+using Jellyfin.Plugin.Crunchyroll.Common.Constants;
 using Jellyfin.Plugin.Crunchyroll.Configuration;
 using Jellyfin.Plugin.Crunchyroll.Contracts.Comments;
 using Jellyfin.Plugin.Crunchyroll.Domain.Constants;
+using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar.AddAvatar;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.Entites;
 using Jellyfin.Plugin.Crunchyroll.Features.WaybackMachine.Client;
@@ -32,7 +34,6 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
     private readonly IAddAvatarService _addAvatarService;
     private readonly ILogger<ExtractCommentsCommandHandler> _logger;
 
-    private static readonly DateTime DateWhenCommentsWereDeleted = new DateTime(2024, 07, 10);
     private static readonly CultureInfo FallbackLanguage = new CultureInfo("en-US");
 
     public ExtractCommentsCommandHandler(IHtmlCommentsExtractor extractor, IExtractCommentsRepository repository,
@@ -118,7 +119,8 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
         CultureInfo pageLanguage, CancellationToken cancellationToken)
     {
         var crunchyrollUrl = GetCrunchyrollUrl(episodeId, slugTitle, pageLanguage);
-        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), DateWhenCommentsWereDeleted, cancellationToken);
+        var searchResult = await _waybackMachineClient.SearchAsync(HttpUtility.UrlEncode(crunchyrollUrl), 
+            CrunchyrollDates.ReviewsAndCommentsRemoved, cancellationToken);
 
         if (searchResult.IsFailed)
         {
@@ -179,18 +181,24 @@ public class ExtractCommentsCommandHandler : IRequestHandler<ExtractCommentsComm
     {
         var parallelOptions = new ParallelOptions
         {
+            MaxDegreeOfParallelism = AvatarConstants.MaxParallelDownloads,
             CancellationToken = cancellationToken
         };
         
-        await Parallel.ForEachAsync(comments, parallelOptions, async (comment, token) =>
+        //many comments have the same avatar (e.g. the default avatar), it is requested only once per page
+        var commentsByAvatar = comments
+            .Where(x => !string.IsNullOrWhiteSpace(x.AvatarIconUri))
+            .GroupBy(x => x.AvatarIconUri!);
+        
+        await Parallel.ForEachAsync(commentsByAvatar, parallelOptions, async (commentsWithAvatar, token) =>
         {
-            if (string.IsNullOrWhiteSpace(comment.AvatarIconUri))
+            var addAvatarResult = await _addAvatarService.AddAvatarIfNotExists(commentsWithAvatar.Key, token);
+            if (addAvatarResult.IsFailed)
             {
                 return;
             }
-            
-            var addAvatarResult = await _addAvatarService.AddAvatarIfNotExists(comment.AvatarIconUri, token);
-            if (addAvatarResult.IsSuccess)
+
+            foreach (var comment in commentsWithAvatar)
             {
                 comment.AvatarIconUri = addAvatarResult.Value;
             }

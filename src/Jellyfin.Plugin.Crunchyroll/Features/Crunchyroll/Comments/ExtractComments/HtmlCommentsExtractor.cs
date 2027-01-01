@@ -85,36 +85,27 @@ public partial class HtmlCommentsExtractor : IHtmlCommentsExtractor
                 continue;
             }
             
-            var imageUrl = commentElement.SelectSingleNode(".//img")!.GetAttributeValue("src", string.Empty);
-            var username = commentElement.SelectSingleNode(".//h5")!.GetDirectInnerText();
-            var body = commentElement.SelectSingleNode(".//p")!.GetDirectInnerText();
+            var username = commentElement.SelectSingleNode(".//h5")?.GetDirectInnerText();
+            var body = commentElement.SelectSingleNode(".//p")?.GetDirectInnerText();
 
-            var createdAtString = commentElement.SelectSingleNode(".//div[contains(@class, 'comment__signature')]")
-                .ChildNodes[1].GetDirectInnerText();
-
-            var commentActionElement = commentElement.SelectSingleNode(".//ul[contains(@class, 'comment-actions--')]");
-
-            var likes = string.Empty;
-            if (commentActionElement is null)
+            if (username is null || body is null)
             {
-                var deletedBody = commentElement.SelectSingleNode(".//p[contains(@class, 'comment-deleted')]");
-                if (deletedBody is not null)
-                {
-                    likes = "0";
-                }
+                //do not lose all comments of the episode because of one unreadable comment
+                _logger.LogWarning("Comment has no author or no text, ignoring the comment");
+                continue;
             }
-            else
-            {
-                likes = commentActionElement.SelectSingleNode(".//button[@data-t='comment-like-btn']")
-                    .GetDirectInnerText();
-            }
+
+            var imageUrl = commentElement.SelectSingleNode(".//img")?.GetAttributeValue("src", string.Empty);
+
+            //deleted comments have no like button
+            var likes = commentElement.SelectSingleNode(".//button[@data-t='comment-like-btn']")?.GetDirectInnerText();
 
             var item = new CommentItem()
             {
                 Author = username,
                 Message = body,
-                AvatarIconUri = imageUrl,
-                Likes = ConvertLikesToInt(likes, language),
+                AvatarIconUri = imageUrl ?? string.Empty,
+                Likes = ConvertLikesToInt(likes ?? string.Empty, language),
                 RepliesCount = 0
             };
 

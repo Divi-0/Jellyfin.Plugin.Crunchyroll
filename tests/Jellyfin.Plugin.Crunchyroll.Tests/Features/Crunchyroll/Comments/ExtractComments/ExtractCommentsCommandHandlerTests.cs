@@ -10,6 +10,7 @@ using Jellyfin.Plugin.Crunchyroll.Contracts.Comments;
 using Jellyfin.Plugin.Crunchyroll.Domain;
 using Jellyfin.Plugin.Crunchyroll.Domain.Constants;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar.AddAvatar;
+using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.Entites;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Comments.ExtractComments;
 using Jellyfin.Plugin.Crunchyroll.Features.WaybackMachine.Client;
@@ -1378,5 +1379,120 @@ public class ExtractCommentsCommandHandlerTests
         result.IsSuccess.Should().BeTrue();
         actual.Language.Should().Be("pt-BR");
         JsonSerializer.Deserialize<CommentItem[]>(actual.Comments).Should().BeEquivalentTo(items);
+    }
+
+    [Fact]
+    public async Task LimitsParallelAvatarDownloads_WhenManyCommentsFound_GivenEpisodeId()
+    {
+        //Arrange
+        var episodeId = CrunchyrollIdFaker.Generate();
+        
+        _repository
+            .CommentsForEpisodeExistsAsync(episodeId, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(CrunchyrollSlugFaker.Generate());
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.CreateMany<SearchResponse>().ToList());
+        
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Enumerable.Range(0, 20).Select(_ => CommentItemFaker.Generate()).ToList());
+        
+        _repository
+            .AddCommentsAsync(Arg.Any<EpisodeComments>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        var runningDownloads = 0;
+        var maxRunningDownloads = 0;
+        var downloadsLock = new Lock();
+        _addAvatarService
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => new ValueTask<Result<string>>(DownloadAsync(callInfo.ArgAt<string>(0))));
+
+        async Task<Result<string>> DownloadAsync(string uri)
+        {
+            lock (downloadsLock)
+            {
+                maxRunningDownloads = Math.Max(maxRunningDownloads, ++runningDownloads);
+            }
+
+            await Task.Delay(20);
+
+            lock (downloadsLock)
+            {
+                runningDownloads--;
+            }
+
+            return Result.Ok(uri);
+        }
+
+        //Act
+        var result = await _sut.Handle(new ExtractCommentsCommand(episodeId, new CultureInfo("en-US")), CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        maxRunningDownloads.Should().BeInRange(1, AvatarConstants.MaxParallelDownloads);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RequestsSameAvatarOnlyOnce_WhenMultipleCommentsHaveTheSameAvatar_GivenEpisodeId(bool isDownloadSuccessful)
+    {
+        //Arrange
+        var episodeId = CrunchyrollIdFaker.Generate();
+        const string avatarUri = "http://web.archive.org/web/20240205003102im_/https://static.crunchyroll.com/default.png";
+        const string archivedUri = "https://static.crunchyroll.com/default.png";
+        
+        _repository
+            .CommentsForEpisodeExistsAsync(episodeId, Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        _repository
+            .GetEpisodeSlugTitleAsync(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(CrunchyrollSlugFaker.Generate());
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.CreateMany<SearchResponse>().ToList());
+
+        var comments = Enumerable.Range(0, 5)
+            .Select(_ => CommentItemFaker.Generate() with { AvatarIconUri = avatarUri })
+            .ToList();
+        _htmlCommentsExtractor
+            .GetCommentsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(comments);
+
+        _addAvatarService
+            .AddAvatarIfNotExists(avatarUri, Arg.Any<CancellationToken>())
+            .Returns(isDownloadSuccessful ? Result.Ok(archivedUri) : Result.Fail<string>("error"));
+        
+        _repository
+            .AddCommentsAsync(Arg.Any<EpisodeComments>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repository
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        //Act
+        var result = await _sut.Handle(new ExtractCommentsCommand(episodeId, new CultureInfo("en-US")), CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        comments.Should().AllSatisfy(x => x.AvatarIconUri.Should().Be(isDownloadSuccessful ? archivedUri : avatarUri));
+
+        await _addAvatarService
+            .Received(1)
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 }

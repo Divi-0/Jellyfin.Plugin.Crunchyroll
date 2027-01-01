@@ -30,35 +30,41 @@ public class AddAvatarService : IAddAvatarService
             return Result.Ok(archivedUrl);
         }
 
-        var fileName = Path.GetFileName(archivedUrl).Replace("jpe", "jpeg");//TODO: Test jpe jpeg
-        var existsResult = _repository.AvatarExists(fileName);
+        try
+        {
+            var fileName = Path.GetFileName(archivedUrl).Replace("jpe", "jpeg");//TODO: Test jpe jpeg
+            var existsResult = _repository.AvatarExists(fileName);
         
-        if (existsResult.IsFailed)
-        {
-            return existsResult.ToResult();
-        }
+            if (existsResult.IsFailed)
+            {
+                return existsResult.ToResult();
+            }
 
-        if (existsResult.Value)
-        {
-            //Avatar exists already, no need to store it again
-            return Result.Ok(archivedUrl);
-        }
+            if (existsResult.Value)
+            {
+                //Avatar exists already, no need to store it again
+                return Result.Ok(archivedUrl);
+            }
         
-        var avatarResult = await _client.GetAvatarStreamAsync(uri, cancellationToken);
+            var avatarResult = await _client.GetAvatarStreamAsync(uri, cancellationToken);
 
-        if (avatarResult.IsFailed)
-        {
-            return avatarResult.ToResult();
-        }
+            if (avatarResult.IsFailed)
+            {
+                return avatarResult.ToResult();
+            }
 
-        var imageStream = avatarResult.Value;
+            var imageStream = avatarResult.Value;
             
-        var addAvatarResult = await _repository.AddAvatarImageAsync(fileName, imageStream, cancellationToken);
+            var addAvatarResult = await _repository.AddAvatarImageAsync(fileName, imageStream, cancellationToken);
 
-        _concurrentDictionary.TryRemove(uri, out _);
-        
-        return addAvatarResult.IsSuccess 
-            ? Result.Ok(archivedUrl) 
-            : addAvatarResult;
+            return addAvatarResult.IsSuccess 
+                ? Result.Ok(archivedUrl) 
+                : addAvatarResult;
+        }
+        finally
+        {
+            //also after a failure, otherwise the next call would return success without a stored image
+            _concurrentDictionary.TryRemove(uri, out _);
+        }
     }
 }

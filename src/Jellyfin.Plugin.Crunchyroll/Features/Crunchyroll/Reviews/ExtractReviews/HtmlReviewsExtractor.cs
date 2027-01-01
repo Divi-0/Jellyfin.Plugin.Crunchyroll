@@ -82,20 +82,28 @@ public class HtmlReviewsExtractor : IHtmlReviewsExtractor
                 continue;
             }
             
-            var imageUrl = reviewElement.SelectSingleNode(".//img")?.GetAttributeValue("src", string.Empty);
             var username = reviewElement.SelectSingleNode(".//h5")?.GetDirectInnerText();
-            var title = reviewElement.SelectSingleNode(".//h3")?.GetDirectInnerText();
             var body = reviewElement.SelectSingleNode(".//p")?.GetDirectInnerText();
+
+            if (username is null || body is null)
+            {
+                //do not lose all reviews of the title because of one unreadable review
+                _logger.LogWarning("Review has no author or no text, ignoring the review");
+                continue;
+            }
+            
+            var imageUrl = reviewElement.SelectSingleNode(".//img")?.GetAttributeValue("src", string.Empty);
+            var title = reviewElement.SelectSingleNode(".//h3")?.GetDirectInnerText();
         
-            var createdAtString = reviewElement.SelectSingleNode(".//div[contains(@class, 'review__meta')]")
-                .ChildNodes[2].GetDirectInnerText();
+            var createdAtString = reviewElement.SelectSingleNode(".//div[contains(@class, 'review__meta')]")?
+                .ChildNodes.ElementAtOrDefault(2)?.GetDirectInnerText();
         
             var starRatingParentElement = reviewElement.SelectSingleNode(".//div[contains(@class, 'star-rating-controls')]");
-            var svgs = starRatingParentElement.SelectNodes(".//svg");
-            var autorRating = svgs.Count(x => x.SelectSingleNode(".//path").GetAttributeValue("d", string.Empty) == FullStarSvg);
+            var autorRating = starRatingParentElement?.SelectNodes(".//svg")?
+                .Count(x => x.SelectSingleNode(".//path")?.GetAttributeValue("d", string.Empty) == FullStarSvg) ?? 0;
 
             var votingSectionElement = reviewElement.SelectSingleNode(".//div[contains(@class, 'review-votings__votes-section')]");
-            var votingContent = votingSectionElement.SelectSingleNode(".//span").GetDirectInnerText();
+            var votingContent = votingSectionElement?.SelectSingleNode(".//span")?.GetDirectInnerText() ?? string.Empty;
 
             var createdAt = TryParseDate(createdAtString, language);
             
@@ -103,12 +111,12 @@ public class HtmlReviewsExtractor : IHtmlReviewsExtractor
             {
                 Author = new ReviewItemAuthor()
                 {
-                    Username = username!,
-                    AvatarUri = imageUrl!,
+                    Username = username,
+                    AvatarUri = imageUrl ?? string.Empty,
                 },
                 AuthorRating = autorRating,
-                Title = title!,
-                Body = body!,
+                Title = title ?? string.Empty,
+                Body = body,
                 Rating = votingContent,
                 CreatedAt = createdAt
             };
@@ -119,7 +127,7 @@ public class HtmlReviewsExtractor : IHtmlReviewsExtractor
         return reviewItems;
     }
 
-    private static DateTime TryParseDate(string dateString, CultureInfo language)
+    private static DateTime TryParseDate(string? dateString, CultureInfo language)
     {
         var hasParsed = DateTime.TryParse(dateString, language, out var date);
         return hasParsed ? date : default;

@@ -329,4 +329,32 @@ public class GetReviewsQueryTests
                 Arg.Any<CultureInfo>(), 
                 Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task ReturnsReviewWithEmptyAvatarUri_WhenStoredReviewHasNoAvatar_GivenItemId()
+    {
+        //Arrange
+        var id = Guid.NewGuid();
+        var series = SeriesFaker.GenerateWithTitleId();
+
+        _config.IsFeatureReviewsEnabled = true;
+
+        _libraryManager
+            .RetrieveItem(id)
+            .Returns(series);
+        
+        var reviewsResponse = _fixture.Create<ReviewsResponse>();
+        reviewsResponse.Reviews[0].Author.AvatarUri = string.Empty;
+        _getReviewsRepository
+            .GetReviewsForTitleIdAsync(series.ProviderIds[CrunchyrollExternalKeys.SeriesId], Arg.Any<CultureInfo>(),
+                Arg.Any<CancellationToken>())!
+            .Returns(Result.Ok(reviewsResponse.Reviews));
+        
+        //Act
+        var result = await _sut.Handle(new GetReviewsQuery(id.ToString(), 1, 10), CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.Reviews[0].Author.AvatarUri.Should().BeEmpty();
+    }
 }

@@ -10,6 +10,7 @@ using Jellyfin.Plugin.Crunchyroll.Contracts.Reviews;
 using Jellyfin.Plugin.Crunchyroll.Domain;
 using Jellyfin.Plugin.Crunchyroll.Domain.Constants;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar.AddAvatar;
+using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Avatar;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.Entities;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.ExtractReviews;
 using Jellyfin.Plugin.Crunchyroll.Features.Crunchyroll.Reviews.GetReviews;
@@ -1421,5 +1422,170 @@ public class ExtractReviewsCommandTests
         await _repistory
             .Received(1)
             .AddReviewsForTitleIdAsync(Arg.Is<TitleReviews>(x => x.Reviews == TitleReviews.EmptyReviews), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task LimitsParallelAvatarDownloads_WhenManyReviewsFound_GivenTitleId()
+    {
+        //Arrange
+        var titleId = _fixture.Create<string>();
+        
+        _repository
+            .GetReviewsForTitleIdAsync(titleId, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result.Ok<IReadOnlyList<SearchResponse>>(_fixture.CreateMany<SearchResponse>().ToList())));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _repistory
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repistory
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result.Ok<IReadOnlyList<ReviewItem>>(_fixture.CreateMany<ReviewItem>(20).ToList())));
+
+        var runningDownloads = 0;
+        var maxRunningDownloads = 0;
+        var downloadsLock = new Lock();
+        _addAvatarService
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo => new ValueTask<Result<string>>(DownloadAsync(callInfo.ArgAt<string>(0))));
+
+        async Task<Result<string>> DownloadAsync(string uri)
+        {
+            lock (downloadsLock)
+            {
+                maxRunningDownloads = Math.Max(maxRunningDownloads, ++runningDownloads);
+            }
+
+            await Task.Delay(20);
+
+            lock (downloadsLock)
+            {
+                runningDownloads--;
+            }
+
+            return Result.Ok(uri);
+        }
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = titleId, Language = new CultureInfo("en-US") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        maxRunningDownloads.Should().BeInRange(1, AvatarConstants.MaxParallelDownloads);
+    }
+
+    [Fact]
+    public async Task StoresReviewWithoutAvatarDownload_WhenReviewHasNoAvatar_GivenTitleId()
+    {
+        //Arrange
+        var titleId = _fixture.Create<string>();
+        
+        _repository
+            .GetReviewsForTitleIdAsync(titleId, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result.Ok<IReadOnlyList<SearchResponse>>(_fixture.CreateMany<SearchResponse>().ToList())));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _repistory
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repistory
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        var review = _fixture.Create<ReviewItem>();
+        review.Author.AvatarUri = string.Empty;
+        
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result.Ok<IReadOnlyList<ReviewItem>>([review])));
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = titleId, Language = new CultureInfo("en-US") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+
+        await _addAvatarService
+            .DidNotReceive()
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>());
+
+        await _repistory
+            .Received(1)
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RequestsSameAvatarOnlyOnce_WhenMultipleReviewsHaveTheSameAvatar_GivenTitleId(bool isDownloadSuccessful)
+    {
+        //Arrange
+        var titleId = _fixture.Create<string>();
+        const string avatarUri = "http://web.archive.org/web/20240205003102im_/https://static.crunchyroll.com/default.png";
+        const string archivedUri = "https://static.crunchyroll.com/default.png";
+        
+        _repository
+            .GetReviewsForTitleIdAsync(titleId, Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<IReadOnlyList<ReviewItem>?>(null));
+
+        _waybackMachineClient
+            .SearchAsync(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result.Ok<IReadOnlyList<SearchResponse>>(_fixture.CreateMany<SearchResponse>().ToList())));
+
+        _repistory
+            .GetSeriesSlugTitle(Arg.Any<CrunchyrollId>(), Arg.Any<CancellationToken>())
+            .Returns(_fixture.Create<string>());
+
+        _repistory
+            .AddReviewsForTitleIdAsync(Arg.Any<TitleReviews>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        _repistory
+            .SaveChangesAsync(Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+
+        var reviews = _fixture.CreateMany<ReviewItem>(5).ToList();
+        reviews.ForEach(x => x.Author.AvatarUri = avatarUri);
+        _htmlReviewsExtractor
+            .GetReviewsAsync(Arg.Any<string>(), Arg.Any<CultureInfo>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Result.Ok<IReadOnlyList<ReviewItem>>(reviews)));
+
+        _addAvatarService
+            .AddAvatarIfNotExists(avatarUri, Arg.Any<CancellationToken>())
+            .Returns(isDownloadSuccessful ? Result.Ok(archivedUri) : Result.Fail<string>("error"));
+
+        //Act
+        var command = new ExtractReviewsCommand { TitleId = titleId, Language = new CultureInfo("en-US") };
+        var result = await _sut.Handle(command, CancellationToken.None);
+
+        //Assert
+        result.IsSuccess.Should().BeTrue();
+        reviews.Should().AllSatisfy(x => x.Author.AvatarUri.Should().Be(isDownloadSuccessful ? archivedUri : avatarUri));
+
+        await _addAvatarService
+            .Received(1)
+            .AddAvatarIfNotExists(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 }

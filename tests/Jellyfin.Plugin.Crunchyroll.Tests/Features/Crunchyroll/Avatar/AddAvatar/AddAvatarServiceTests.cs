@@ -346,4 +346,72 @@ public class AddAvatarServiceTests
             .AddAvatarImageAsync(fileName, Arg.Is<Stream>(actualStream => actualStream == stream), 
                 Arg.Any<CancellationToken>());
     }
+
+    [Fact]
+    public async Task FetchesAvatarAgain_WhenPreviousGetStreamFailed_GivenSameUri()
+    {
+        //Arrange
+        var uri = _faker.Internet.UrlWithPath(fileExt: "png");
+        var fileName = Path.GetFileName(uri);
+        
+        _repository
+            .AvatarExists(fileName)
+            .Returns(Result.Ok(false));
+        
+        _client
+            .GetAvatarStreamAsync(uri, Arg.Any<CancellationToken>())
+            .Returns(Result.Fail<Stream>("error"), Result.Ok<Stream>(new MemoryStream()));
+        
+        _repository
+            .AddAvatarImageAsync(fileName, Arg.Any<Stream>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+        
+        //Act
+        var firstResult = await _sut.AddAvatarIfNotExists(uri, CancellationToken.None);
+        var secondResult = await _sut.AddAvatarIfNotExists(uri, CancellationToken.None);
+        
+        //Assert
+        firstResult.IsFailed.Should().BeTrue();
+        secondResult.IsSuccess.Should().BeTrue();
+        
+        await _client
+            .Received(2)
+            .GetAvatarStreamAsync(uri, Arg.Any<CancellationToken>());
+            
+        await _repository
+            .Received(1)
+            .AddAvatarImageAsync(fileName, Arg.Any<Stream>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task FetchesAvatar_WhenPreviousAvatarExistsFailed_GivenSameUri()
+    {
+        //Arrange
+        var uri = _faker.Internet.UrlWithPath(fileExt: "png");
+        var fileName = Path.GetFileName(uri);
+        
+        _repository
+            .AvatarExists(fileName)
+            .Returns(Result.Fail<bool>("error"), Result.Ok(false));
+        
+        _client
+            .GetAvatarStreamAsync(uri, Arg.Any<CancellationToken>())
+            .Returns(Result.Ok<Stream>(new MemoryStream()));
+        
+        _repository
+            .AddAvatarImageAsync(fileName, Arg.Any<Stream>(), Arg.Any<CancellationToken>())
+            .Returns(Result.Ok());
+        
+        //Act
+        var firstResult = await _sut.AddAvatarIfNotExists(uri, CancellationToken.None);
+        var secondResult = await _sut.AddAvatarIfNotExists(uri, CancellationToken.None);
+        
+        //Assert
+        firstResult.IsFailed.Should().BeTrue();
+        secondResult.IsSuccess.Should().BeTrue();
+            
+        await _repository
+            .Received(1)
+            .AddAvatarImageAsync(fileName, Arg.Any<Stream>(), Arg.Any<CancellationToken>());
+    }
 }
